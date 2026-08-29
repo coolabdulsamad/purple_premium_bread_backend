@@ -198,6 +198,14 @@ router.post('/allocate', authenticate, async (req, res) => {
             return res.status(404).json({ error: `${isRider ? 'Rider' : 'Customer'} not found.` });
         }
 
+        // Resolve a non-null customer_id for rider payments (payments.customer_id is NOT NULL):
+        // prefer each sale's customer, then the rider's linked customer account.
+        let riderLinkedCustomerId = null;
+        if (isRider) {
+            const rc = await client.query('SELECT customer_id FROM riders WHERE id = $1', [riderId]);
+            riderLinkedCustomerId = rc.rows.length ? (rc.rows[0].customer_id || null) : null;
+        }
+
         // 2. Fetch unpaid sales oldest-first
         const salesQuery = isRider
             ? `SELECT id, balance_due, payment_method, customer_id FROM sales_transactions
@@ -217,13 +225,19 @@ router.post('/allocate', authenticate, async (req, res) => {
             const pay = Math.min(remaining, due);
             if (pay <= 0) continue;
 
+            const payCustomerId = isRider ? (sale.customer_id || riderLinkedCustomerId) : customerId;
+            if (!payCustomerId) {
+                await client.query('ROLLBACK');
+                return res.status(400).json({ error: 'A sale has no customer and the rider has no linked customer account. Link a customer to the rider first.' });
+            }
+
             const pmt = await client.query(
                 `INSERT INTO payments (transaction_id, customer_id, rider_id, amount, payment_date, payment_method, proof, is_rider_payment)
                  VALUES ($1, $2, $3, $4, COALESCE($5, CURRENT_DATE), $6, $7, $8)
                  RETURNING id`,
                 [
                     sale.id,
-                    isRider ? (sale.customer_id || null) : customerId,
+                    payCustomerId,
                     isRider ? riderId : null,
                     pay,
                     payment_date || null,
