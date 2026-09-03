@@ -335,7 +335,11 @@ router.get('/detailed-sales', async (req, res) => {
         params.push(`%${paymentMethod}%`);
     }
     if (customerId) {
-        query += ` AND st.customer_id = $${paramIndex++}`;
+        // Rider-linked customers: also include this rider's sales saved with
+        // customer_id = NULL (link lives on riders.customer_id), otherwise
+        // unpaid/partial rider sales vanish when filtering by that customer.
+        const custIdx = paramIndex++;
+        query += ` AND (st.customer_id = $${custIdx} OR (st.customer_id IS NULL AND st.rider_id IN (SELECT id FROM riders WHERE customer_id = $${custIdx})))`;
         params.push(parseInt(customerId));
     }
     if (status) {
