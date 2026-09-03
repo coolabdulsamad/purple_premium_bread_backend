@@ -1515,7 +1515,7 @@ function saleConfirmText(data, user) {
         ? `Rider ${esc(data.rider.fullname)}${data.customer ? ` for customer ${esc(data.customer.fullname)}` : ''}`
         : (data.customer ? esc(data.customer.fullname) : 'Walk-in customer');
     const paid = data.method === 'Credit' ? (data.paidNow || 0) : total;
-    let t = `*Confirm sale*\nBuyer: ${buyer}\n*Items:*` + cartText(data);
+    let t = `*Confirm sale*\nDate: ${data.saleDate || 'Today'}\nBuyer: ${buyer}\n*Items:*` + cartText(data);
     t += `\n\nPayment: ${data.method}`;
     if (data.method === 'Credit') t += `\nPaid now: ${money(paid)}\nBalance owed: ${money(total - paid)} (due tomorrow, settled oldest-first)`;
     if (data.reference) t += `\nReference: ${esc(data.reference)}`;
@@ -1665,6 +1665,38 @@ async function newSaleFlow(chatId, user, session, state, text) {
         const r = readReceiptAnswer(chatId, text);
         data.receiptUrl = r.url;
         data.reference = r.reference;
+        const today = new Date();
+        const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+        const f = (d) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+        await saveState(session.id, { flow: 'newsale', step: 'sale_date', data });
+        return sendTelegramText(chatId,
+            `*Sale date?*\n1. Today (${f(today)})\n2. Yesterday (${f(yest)})\n3. Type a date (DD/MM/YYYY)\n\n0. Cancel`);
+    }
+
+    if (state.step === 'sale_date') {
+        const today = new Date();
+        const toYMD = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        let saleDate;
+        if (text === '1') {
+            saleDate = toYMD(today);
+        } else if (text === '2') {
+            const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+            saleDate = toYMD(yest);
+        } else {
+            const m = text.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/) || text.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);
+            if (!m) return sendTelegramText(chatId, 'Reply 1 (today), 2 (yesterday), or type a date like 15/08/2026 — or 0 to cancel.');
+            let y, mo, da;
+            if (m[1].length === 4) { y = +m[1]; mo = +m[2]; da = +m[3]; } else { da = +m[1]; mo = +m[2]; y = +m[3]; }
+            const d = new Date(y, mo - 1, da);
+            if (d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== da) {
+                return sendTelegramText(chatId, 'That is not a real date. Try again (e.g. 15/08/2026), or 0 to cancel.');
+            }
+            saleDate = toYMD(d);
+        }
+        if (saleDate > toYMD(today)) {
+            return sendTelegramText(chatId, 'Sale date cannot be in the future. Pick today, yesterday, or an earlier date — or 0 to cancel.');
+        }
+        data.saleDate = saleDate;
         await saveState(session.id, { flow: 'newsale', step: 'confirm', data });
         return sendTelegramText(chatId, saleConfirmText(data, user));
     }
@@ -1738,16 +1770,17 @@ async function processTelegramSale(data, user) {
                 (subtotal, tax_amount, total_amount, discount_amount, cashier_id, payment_method,
                  customer_id, note, payment_reference, payment_image_url, status, amount_paid,
                  balance_due, due_date, total_cogs, total_profit, stock_source, stock_source_user_id,
-                 is_advantage_sale, advantage_total, base_subtotal, is_rider_sale, rider_id)
+                 is_advantage_sale, advantage_total, base_subtotal, is_rider_sale, rider_id, sale_date)
              VALUES ($1, 0, $1, 0, $2, $3, $4, 'Recorded via Telegram', $13, $14, $5, $6, $7,
-                     $8, $9, $10, 'main_inventory', NULL, false, 0, $1, $11, $12)
+                     $8, $9, $10, 'main_inventory', NULL, false, 0, $1, $11, $12, COALESCE($15, CURRENT_TIMESTAMP))
              RETURNING id`,
             [total, user.id, data.method,
              data.customer ? data.customer.id : null, status, paid, balance,
              isCredit ? new Date(Date.now() + 86400000) : null,
              totalCogs, Math.round((total - totalCogs) * 100) / 100,
              !!data.rider, data.rider ? data.rider.id : null,
-             data.reference || null, data.receiptUrl || null]);
+             data.reference || null, data.receiptUrl || null,
+             data.saleDate || null]);
         const saleId = ins.rows[0].id;
 
         for (const it of data.items) {
