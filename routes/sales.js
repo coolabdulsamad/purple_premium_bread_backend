@@ -666,7 +666,11 @@ router.get('/', async (req, res) => {
             paramCount++;
         }
         if (customerId) {
-            query += ` AND st.customer_id = $${paramCount}`;
+            // Rider-linked customers: older rider sales were saved with customer_id = NULL
+            // (the customer link lives on riders.customer_id). Include those NULL-customer
+            // sales when filtering by a customer that is linked to a rider, otherwise
+            // unpaid/partial rider sales disappear from the customer's sales list.
+            query += ` AND (st.customer_id = $${paramCount} OR (st.customer_id IS NULL AND st.rider_id IN (SELECT id FROM riders WHERE customer_id = $${paramCount})))`;
             params.push(customerId);
             paramCount++;
         }
