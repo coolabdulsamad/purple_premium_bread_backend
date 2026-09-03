@@ -92,8 +92,23 @@ router.post('/process', async (req, res) => {
         // Rider sale fields
         isRiderSale, riderId,
         // Phase 5: split payments + advance wallet usage
-        paymentSplits, walletAmountUsed
+        paymentSplits, walletAmountUsed,
+        // Optional manual sale date (YYYY-MM-DD)
+        saleDate
     } = req.body;
+
+    // Manual sale date (optional): must be YYYY-MM-DD, a real date, not in the future.
+    let saleDateValue = null;
+    if (saleDate) {
+        const todayYMD = new Date().toISOString().split('T')[0];
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(saleDate) || isNaN(new Date(saleDate).getTime())) {
+            return res.status(400).json({ error: 'Invalid sale date. Use YYYY-MM-DD.' });
+        }
+        if (saleDate > todayYMD) {
+            return res.status(400).json({ error: 'Sale date cannot be in the future.' });
+        }
+        saleDateValue = saleDate;
+    }
 
     const round2 = (v) => Math.round((parseFloat(v) || 0) * 100) / 100;
     const walletUsed = round2(walletAmountUsed);
@@ -285,11 +300,11 @@ router.post('/process', async (req, res) => {
                 payment_image_url, status, amount_paid, balance_due, due_date, 
                 total_cogs, total_profit, stock_source, stock_source_user_id,
                 is_advantage_sale, advantage_total, base_subtotal,
-                is_rider_sale, rider_id
+                is_rider_sale, rider_id, sale_date
             )
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 
                     $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, 
-                    $21, $22, $23) 
+                    $21, $22, $23, COALESCE($24, CURRENT_TIMESTAMP)) 
             RETURNING id;
         `;
 
@@ -313,7 +328,9 @@ router.post('/process', async (req, res) => {
             baseSubtotal || subtotal,
             // Rider sale parameters
             isRiderSale || false,
-            riderId || null
+            riderId || null,
+            // Manual sale date (null = today)
+            saleDateValue
         ]);
         const saleId = saleResult.rows[0].id;
 
