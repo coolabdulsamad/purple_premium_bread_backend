@@ -1897,6 +1897,39 @@ async function newProductionFlow(chatId, user, session, state, text) {
         const shift = { '1': 'Morning', '2': 'Afternoon', '3': 'Night' }[text];
         if (!shift) return sendTelegramText(chatId, 'Reply 1, 2 or 3 — or 0 to cancel.');
         data.shift = shift;
+        const today = new Date();
+        const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+        const f = (d) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+        await saveState(session.id, { flow: 'newprod', step: 'prod_date', data });
+        return sendTelegramText(chatId,
+            `*Production date?*\n1. Today (${f(today)})\n2. Yesterday (${f(yest)})\n3. Type a date (DD/MM/YYYY)\n\n0. Cancel`);
+    }
+
+    if (state.step === 'prod_date') {
+        const today = new Date();
+        const toYMD = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        let prodDate;
+        if (text === '1') {
+            prodDate = toYMD(today);
+        } else if (text === '2') {
+            const yest = new Date(today); yest.setDate(yest.getDate() - 1);
+            prodDate = toYMD(yest);
+        } else {
+            const m = text.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/) || text.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);
+            if (!m) return sendTelegramText(chatId, 'Reply 1 (today), 2 (yesterday), or type a date like 15/08/2026 — or 0 to cancel.');
+            let y, mo, da;
+            if (m[1].length === 4) { y = +m[1]; mo = +m[2]; da = +m[3]; } else { da = +m[1]; mo = +m[2]; y = +m[3]; }
+            const d = new Date(y, mo - 1, da);
+            if (d.getFullYear() !== y || d.getMonth() !== mo - 1 || d.getDate() !== da) {
+                return sendTelegramText(chatId, 'That is not a real date. Try again (e.g. 15/08/2026), or 0 to cancel.');
+            }
+            prodDate = toYMD(d);
+        }
+        if (prodDate > toYMD(today)) {
+            return sendTelegramText(chatId, 'Production date cannot be in the future. Pick today, yesterday, or an earlier date — or 0 to cancel.');
+        }
+        data.prodDate = prodDate;
+        const shift = data.shift;
 
         // Material usage preview (recipes × quantities)
         const usage = {};
@@ -1911,9 +1944,8 @@ async function newProductionFlow(chatId, user, session, state, text) {
                 usage[k].qty += parseFloat(x.quantity_required) * b.qty;
             }
         }
-        const now = new Date();
-        const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
-        let t = `*Confirm production*\nShift: ${shift}\nBatch: Br/${ymd}--${shift.charAt(0)}\n`;
+        const ymd = prodDate.replace(/-/g, '');
+        let t = `*Confirm production*\nDate: ${prodDate}\nShift: ${shift}\nBatch: Br/${ymd}--${shift.charAt(0)}\n`;
         data.batches.forEach(b => { t += `\n• ${esc(b.name)} — ${b.qty} produced, ${b.waste} waste (${b.qty - b.waste} to stock)`; });
         const names = Object.keys(usage);
         if (names.length) {
@@ -1941,7 +1973,9 @@ async function processTelegramProduction(data, user) {
     try {
         await client.query('BEGIN');
         const now = new Date();
-        const ymd = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
+        const todayYMD = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        const prodDate = data.prodDate || todayYMD; // manual production date (defaults to today)
+        const ymd = prodDate.replace(/-/g, '');
         const batch = `Br/${ymd}--${data.shift.charAt(0)}`;
         const logged = [];
 
@@ -1958,8 +1992,8 @@ async function processTelegramProduction(data, user) {
 
             const ins = await client.query(
                 `INSERT INTO production_logs (product_id, quantity_produced, waste_quantity, production_date, shift, logged_by_user_id, batch_number)
-                 VALUES ($1, $2, $3, CURRENT_DATE, $4, $5, $6) RETURNING id`,
-                [b.id, b.qty, b.waste, data.shift, user.id, batch]);
+                 VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+                [b.id, b.qty, b.waste, prodDate, data.shift, user.id, batch]);
             const logId = ins.rows[0].id;
 
             const net = b.qty - b.waste;
@@ -1989,7 +2023,7 @@ async function processTelegramProduction(data, user) {
         }
 
         await client.query('COMMIT');
-        let t = `✅ Production logged — batch ${batch} (${data.shift} shift).`;
+        let t = `✅ Production logged — batch ${batch} (${data.shift} shift, ${prodDate}).`;
         logged.forEach(l => { t += `\n• ${esc(l.name)}: ${l.qty - l.waste} added to stock${l.waste ? ` (${l.waste} waste)` : ''}`; });
         t += `\nRaw materials were deducted per recipe.`;
         return t;
