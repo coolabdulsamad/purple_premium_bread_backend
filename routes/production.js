@@ -321,17 +321,28 @@ const getUserIdFromToken = (req) => {
 
 // POST /api/production/log - Log daily production & update inventory (finished goods & raw materials)
 router.post('/log', async (req, res) => {
-    const { productionData, shift } = req.body; // loggedByUserId is now derived from token
+    const { productionData, shift, production_date } = req.body; // loggedByUserId is now derived from token
     const recorded_by_user_id = getUserIdFromToken(req);
 
     if (!recorded_by_user_id) {
         return res.status(401).json({ error: 'Unauthorized: User not identified for logging production.' });
     }
 
+    // Manual production date (optional): must be YYYY-MM-DD and a real date, not in the future.
+    let currentProductionDate = new Date().toISOString().split('T')[0]; // YYYY-MM-DD (default: today)
+    if (production_date) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(production_date) || isNaN(new Date(production_date).getTime())) {
+            return res.status(400).json({ error: 'Invalid production date. Use YYYY-MM-DD.' });
+        }
+        if (production_date > currentProductionDate) {
+            return res.status(400).json({ error: 'Production date cannot be in the future.' });
+        }
+        currentProductionDate = production_date;
+    }
+
     const client = await db.pool.connect();
 
-    // Generate a single batch number for this entire submission
-    const currentProductionDate = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
+    // Generate a single batch number for this entire submission (from the selected production date)
     const batchNumber = generateBatchNumber(currentProductionDate, shift);
 
     try {
@@ -363,11 +374,11 @@ router.post('/log', async (req, res) => {
 
                 // 1. Log the finished product production (including waste)
                 const logQuery = `
-                    INSERT INTO production_logs (product_id, quantity_produced, waste_quantity, shift, logged_by_user_id, batch_number)
-                    VALUES ($1, $2, $3, $4, $5, $6)
+                    INSERT INTO production_logs (product_id, quantity_produced, waste_quantity, production_date, shift, logged_by_user_id, batch_number)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7)
                     RETURNING id; -- Return the log ID to link material transactions
                 `;
-                const logResult = await client.query(logQuery, [item.productId, quantityProduced, wasteQuantity, shift, recorded_by_user_id, batchNumber]);
+                const logResult = await client.query(logQuery, [item.productId, quantityProduced, wasteQuantity, currentProductionDate, shift, recorded_by_user_id, batchNumber]);
                 const productionLogId = logResult.rows[0].id;
 
                 // 2. Update finished product inventory (only for net produced items)
