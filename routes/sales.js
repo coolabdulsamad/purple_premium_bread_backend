@@ -639,14 +639,14 @@ router.get('/', async (req, res) => {
             paramCount++;
         }
         if (startDate) {
-            query += ` AND st.created_at >= $${paramCount}`;
+            query += ` AND st.sale_date >= $${paramCount}`;
             params.push(startDate);
             paramCount++;
         }
         if (endDate) {
             const endOfDay = new Date(endDate);
             endOfDay.setDate(endOfDay.getDate() + 1);
-            query += ` AND st.created_at < $${paramCount}`;
+            query += ` AND st.sale_date < $${paramCount}`;
             params.push(endOfDay.toISOString());
             paramCount++;
         }
@@ -1094,7 +1094,7 @@ router.get('/rider/:riderId', async (req, res) => {
         }
 
         if (startDate) {
-            query += ` AND st.created_at >= $${paramCount}`;
+            query += ` AND st.sale_date >= $${paramCount}`;
             params.push(startDate);
             paramCount++;
         }
@@ -1102,7 +1102,7 @@ router.get('/rider/:riderId', async (req, res) => {
         if (endDate) {
             const endOfDay = new Date(endDate);
             endOfDay.setDate(endOfDay.getDate() + 1);
-            query += ` AND st.created_at < $${paramCount}`;
+            query += ` AND st.sale_date < $${paramCount}`;
             params.push(endOfDay.toISOString());
             paramCount++;
         }
