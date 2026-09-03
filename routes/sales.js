@@ -107,7 +107,18 @@ router.post('/process', async (req, res) => {
         if (saleDate > todayYMD) {
             return res.status(400).json({ error: 'Sale date cannot be in the future.' });
         }
-        saleDateValue = saleDate;
+        if (saleDate === todayYMD) {
+            // Today's sale: fall through to CURRENT_TIMESTAMP so the real time is kept
+            saleDateValue = null;
+        } else {
+            // Back-dated sale: keep the chosen date but use the current time of day
+            // (Lagos wall time, UTC+1) instead of midnight, so it doesn't show as 1:00 AM.
+            const nowUtc = new Date();
+            const lagosNow = new Date(nowUtc.getTime() + 60 * 60 * 1000);
+            const [yy, mm, dd] = saleDate.split('-').map(Number);
+            saleDateValue = new Date(Date.UTC(yy, mm - 1, dd,
+                lagosNow.getUTCHours() - 1, lagosNow.getUTCMinutes(), lagosNow.getUTCSeconds()));
+        }
     }
 
     const round2 = (v) => Math.round((parseFloat(v) || 0) * 100) / 100;
