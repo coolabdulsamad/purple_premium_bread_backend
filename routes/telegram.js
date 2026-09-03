@@ -1765,6 +1765,21 @@ async function processTelegramSale(data, user) {
             }
         }
 
+        // Sale timestamp: today's sales use the real current time (CURRENT_TIMESTAMP);
+        // back-dated sales keep the chosen date at the current Lagos (UTC+1) time of day,
+        // so they never display as 1:00 AM.
+        let saleTs = null;
+        if (data.saleDate) {
+            const todayYmd = new Date().toISOString().split('T')[0];
+            if (data.saleDate !== todayYmd) {
+                const nowUtc = new Date();
+                const lagosNow = new Date(nowUtc.getTime() + 60 * 60 * 1000);
+                const [yy, mm, dd] = data.saleDate.split('-').map(Number);
+                saleTs = new Date(Date.UTC(yy, mm - 1, dd,
+                    lagosNow.getUTCHours() - 1, lagosNow.getUTCMinutes(), lagosNow.getUTCSeconds()));
+            }
+        }
+
         const ins = await client.query(
             `INSERT INTO sales_transactions
                 (subtotal, tax_amount, total_amount, discount_amount, cashier_id, payment_method,
@@ -1780,7 +1795,7 @@ async function processTelegramSale(data, user) {
              totalCogs, Math.round((total - totalCogs) * 100) / 100,
              !!data.rider, data.rider ? data.rider.id : null,
              data.reference || null, data.receiptUrl || null,
-             data.saleDate || null]);
+             saleTs]);
         const saleId = ins.rows[0].id;
 
         for (const it of data.items) {
