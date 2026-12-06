@@ -93,6 +93,8 @@ router.post('/process', async (req, res) => {
         isRiderSale, riderId,
         // Phase 5: split payments + advance wallet usage
         paymentSplits, walletAmountUsed,
+        // Payment method for the upfront part-payment on a credit sale
+        upfrontPaymentMethod,
         // Optional manual sale date (YYYY-MM-DD)
         saleDate
     } = req.body;
@@ -126,6 +128,15 @@ router.post('/process', async (req, res) => {
     const splits = Array.isArray(paymentSplits)
         ? paymentSplits.filter(s => s && round2(s.amount) > 0 && s.payment_method)
         : [];
+
+    // Credit sale upfront part-payment method (Cash / Card / Bank Transfer).
+    // Only meaningful when paymentMethod is 'Credit' and there is a real-money
+    // upfront amount; defaults to Cash for backwards compatibility.
+    const UPFRONT_ALLOWED = ['Cash', 'Card', 'Bank Transfer'];
+    const upfrontMethod = upfrontPaymentMethod || 'Cash';
+    if (upfrontPaymentMethod && !UPFRONT_ALLOWED.includes(upfrontPaymentMethod)) {
+        return res.status(400).json({ error: 'Invalid upfront payment method. Use Cash, Card or Bank Transfer.' });
+    }
 
     // Contract: amountPaid INCLUDES any wallet-funded portion.
     // paymentSplits break down only the real-money portion (amountPaid - walletUsed).
@@ -513,8 +524,8 @@ router.post('/process', async (req, res) => {
                     category: 'sale_payment',
                     reference_type: 'sale',
                     reference_id: saleId,
-                    description: `Sale #${saleId} upfront payment on credit sale`,
-                    payment_method: 'Cash',
+                    description: `Sale #${saleId} upfront payment on credit sale (${upfrontMethod})`,
+                    payment_method: upfrontMethod,
                     recorded_by: cashierId || null
                 });
             }
