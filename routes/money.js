@@ -185,6 +185,177 @@ router.get('/transactions', async (req, res) => {
     }
 });
 
+// GET /api/money/transactions/:id/details - full drill-down for one ledger entry.
+// Returns the entry itself, every money leg tied to the same business document
+// (e.g. all split-payment legs of one sale) and the resolved business document
+// (sale with items + splits, payment, expense, salary, restock, ...).
+router.get('/transactions/:id/details', async (req, res) => {
+    try {
+        const base = await db.query(
+            `SELECT mt.*, ma.name AS account_name, ma.account_type, u.fullname AS recorded_by_name
+             FROM money_transactions mt
+             JOIN money_accounts ma ON mt.account_id = ma.id
+             LEFT JOIN users u ON mt.recorded_by = u.id
+             WHERE mt.id = $1`,
+            [req.params.id]
+        );
+        if (base.rows.length === 0) {
+            return res.status(404).json({ error: 'Transaction not found.' });
+        }
+        const txn = base.rows[0];
+
+        // Every money movement tied to the same business document (split payments,
+        // both legs of a transfer, the wallet + cash parts of one sale, ...)
+        let linked = [];
+        if (txn.reference_type && txn.reference_id) {
+            const lr = await db.query(
+                `SELECT mt.id, mt.direction, mt.amount, mt.payment_method, mt.description,
+                        mt.transaction_date, ma.name AS account_name, ma.account_type
+                 FROM money_transactions mt
+                 JOIN money_accounts ma ON mt.account_id = ma.id
+                 WHERE mt.reference_type = $1 AND mt.reference_id = $2
+                 ORDER BY mt.id`,
+                [txn.reference_type, txn.reference_id]
+            );
+            linked = lr.rows;
+        } else if (txn.transfer_pair_id) {
+            const lr = await db.query(
+                `SELECT mt.id, mt.direction, mt.amount, mt.payment_method, mt.description,
+                        mt.transaction_date, ma.name AS account_name, ma.account_type
+                 FROM money_transactions mt
+                 JOIN money_accounts ma ON mt.account_id = ma.id
+                 WHERE mt.id = $1`,
+                [txn.transfer_pair_id]
+            );
+            linked = lr.rows;
+        }
+
+        // Resolve the referenced business document (best-effort; null when unknown)
+        let reference = null;
+        if (txn.reference_type && txn.reference_id) {
+            switch (txn.reference_type) {
+                case 'sale': {
+                    const saleQ = await db.query(
+                        `SELECT st.id, st.sale_date, st.subtotal, st.discount_amount, st.tax_amount,
+                                st.total_amount, st.amount_paid, st.balance_due, st.status,
+                                st.payment_method, st.due_date, st.note, st.is_rider_sale,
+                                st.is_advantage_sale, st.advantage_total,
+                                c.fullname AS customer_name, c.phone AS customer_phone,
+                                r.fullname AS rider_name,
+                                u.fullname AS cashier_name
+                         FROM sales_transactions st
+                         LEFT JOIN customers c ON st.customer_id = c.id
+                         LEFT JOIN riders r ON st.rider_id = r.id
+                         LEFT JOIN users u ON st.cashier_id = u.id
+                         WHERE st.id = $1`,
+                        [txn.reference_id]
+                    );
+                    if (saleQ.rows.length) {
+                        const splitsQ = await db.query(
+                            `SELECT payment_method, amount FROM sale_payment_splits
+                             WHERE sale_id = $1 ORDER BY id`,
+                            [txn.reference_id]
+                        ).catch(() => ({ rows: [] }));
+                        const itemsQ = await db.query(
+                            `SELECT si.quantity, si.price_at_sale, si.final_price,
+                                    p.name AS product_name
+                             FROM sales_items si
+                             LEFT JOIN products p ON si.product_id = p.id
+                             WHERE si.sale_id = $1 ORDER BY si.id`,
+                            [txn.reference_id]
+                        ).catch(() => ({ rows: [] }));
+                        reference = {
+                            type: 'sale',
+                            sale: saleQ.rows[0],
+                            payment_splits: splitsQ.rows,
+                            items: itemsQ.rows
+                        };
+                    }
+                    break;
+                }
+                case 'payment_allocation':
+                case 'rider_payment':
+                case 'payment': {
+                    const payQ = await db.query(
+                        `SELECT p.id, p.amount, p.payment_date, p.payment_method, p.proof,
+                                p.payment_reference, p.transaction_id AS sale_id,
+                                p.is_rider_payment,
+                                c.fullname AS customer_name, c.phone AS customer_phone,
+                                r.fullname AS rider_name
+                         FROM payments p
+                         LEFT JOIN customers c ON p.customer_id = c.id
+                         LEFT JOIN riders r ON p.rider_id = r.id
+                         WHERE p.id = $1`,
+                        [txn.reference_id]
+                    );
+                    if (payQ.rows.length) {
+                        reference = { type: 'payment', payment: payQ.rows[0] };
+                    }
+                    break;
+                }
+                case 'expense': {
+                    const expQ = await db.query(
+                        `SELECT oe.id, oe.expense_date, oe.expense_type, oe.category,
+                                oe.description, oe.amount, oe.payment_method,
+                                oe.reference_number, oe.receipt_image_url,
+                                u.fullname AS recorded_by_name
+                         FROM operating_expenses oe
+                         LEFT JOIN users u ON oe.recorded_by = u.id
+                         WHERE oe.id = $1`,
+                        [txn.reference_id]
+                    );
+                    if (expQ.rows.length) {
+                        reference = { type: 'expense', expense: expQ.rows[0] };
+                    }
+                    break;
+                }
+                case 'salary_payment': {
+                    const salQ = await db.query(
+                        `SELECT sp.id, sp.salary_period, sp.payment_date, sp.base_salary,
+                                sp.allowances, sp.deductions, sp.net_amount,
+                                sp.payment_method, sp.payment_reference, sp.notes,
+                                u.fullname AS staff_name, u.role AS staff_role,
+                                pu.fullname AS paid_by_name
+                         FROM salary_payments sp
+                         LEFT JOIN users u ON sp.user_id = u.id
+                         LEFT JOIN users pu ON sp.paid_by = pu.id
+                         WHERE sp.id = $1`,
+                        [txn.reference_id]
+                    );
+                    if (salQ.rows.length) {
+                        reference = { type: 'salary_payment', salary: salQ.rows[0] };
+                    }
+                    break;
+                }
+                case 'material_transaction': {
+                    const matQ = await db.query(
+                        `SELECT mt.id, mt.transaction_type, mt.quantity_change, mt.unit_cost,
+                                mt.transaction_date, mt.notes,
+                                rm.name AS material_name, rm.unit AS material_unit,
+                                u.fullname AS recorded_by_name
+                         FROM material_transactions mt
+                         JOIN raw_materials rm ON mt.raw_material_id = rm.id
+                         LEFT JOIN users u ON mt.recorded_by_user_id = u.id
+                         WHERE mt.id = $1`,
+                        [txn.reference_id]
+                    );
+                    if (matQ.rows.length) {
+                        reference = { type: 'material_transaction', material: matQ.rows[0] };
+                    }
+                    break;
+                }
+                default:
+                    break;
+            }
+        }
+
+        res.status(200).json({ transaction: txn, linked, reference });
+    } catch (error) {
+        console.error('Error fetching transaction details:', error);
+        res.status(500).json({ error: 'Failed to load transaction details.', details: error.message });
+    }
+});
+
 // POST /api/money/transactions - manual cash/bank in or out
 router.post('/transactions', async (req, res) => {
     const {
