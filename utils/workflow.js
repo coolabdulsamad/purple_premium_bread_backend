@@ -116,6 +116,32 @@ const WORKFLOW_ROUTES = [
             const owner = rider || customer;
             const total = itemsTotal(body);
             const who = rider ? `Rider ${rider.name}` : (customer ? customer.name : 'Walk-in customer');
+            // Payment-method detail: split breakdown, wallet usage, credit upfront method
+            const walletUsed = n(body.walletAmountUsed) ?? 0;
+            const splits = Array.isArray(body.paymentSplits)
+                ? body.paymentSplits.filter(s => s && n(s.amount) > 0 && s.payment_method)
+                : [];
+            const paymentDetailFields = [];
+            if (splits.length > 0) {
+                splits.forEach((s, idx) => {
+                    paymentDetailFields.push({
+                        label: splits.length > 1 ? `Split payment ${idx + 1} — ${s.payment_method}` : `Paid via ${s.payment_method}`,
+                        value: fmtMoney(s.amount)
+                    });
+                });
+            }
+            if (walletUsed > 0) {
+                paymentDetailFields.push({ label: 'Paid from advance wallet', value: fmtMoney(walletUsed) });
+            }
+            if ((body.paymentMethod || '').toLowerCase() === 'credit' && (n(body.amountPaid) ?? 0) > 0) {
+                paymentDetailFields.push({
+                    label: 'Upfront part-payment method',
+                    value: body.upfrontPaymentMethod || 'Cash'
+                });
+            }
+            if ((body.paymentMethod || '').toLowerCase() === 'credit' && (n(body.balanceDue) ?? 0) > 0) {
+                paymentDetailFields.push({ label: 'Credit balance (unpaid)', value: fmtMoney(body.balanceDue) });
+            }
             return {
                 title: `Sale — ${who} · ${fmtMoney(total)}`,
                 amount: total,
@@ -127,6 +153,7 @@ const WORKFLOW_ROUTES = [
                         { label: 'Total', value: fmtMoney(total) },
                         { label: 'Amount paid', value: fmtMoney(body.amountPaid ?? total) },
                         { label: 'Balance due', value: fmtMoney(body.balanceDue ?? 0) },
+                        ...paymentDetailFields,
                         ...(body.note ? [{ label: 'Note', value: String(body.note) }] : [])
                     ],
                     items,
